@@ -6,3 +6,4 @@ traces/
 *.json.gz
 *.nsys-rep
 *.ncu-rep
+.ipynb_checkpoints/

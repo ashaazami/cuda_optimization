@@ -1,44 +1,88 @@
 # cudalab: learn GPU programming & CUDA through PyTorch
 
-A hands-on playground: runnable lessons, hand-written kernels (naive → optimized),
-and correctness tests. Works on **NVIDIA (CUDA)** and on **Apple Silicon (Metal)**:
+A hands-on playground: runnable lessons, guided practice notebooks, hand-written kernels
+(naive → optimized), and correctness tests. Works on **NVIDIA (CUDA)** and on **Apple Silicon (Metal)**:
 every custom kernel exists in both languages so you can compare them side by side.
 
-## Setup
+## Two ways to work
+
+| | **Mac / local** (Apple GPU via Metal) | **NVIDIA GPU** (Google Colab, free T4) |
+|---|---|---|
+| What you run | the lesson **scripts** in `lessons/` | the guided **notebooks** in `notebooks/` |
+| Covers | lessons 01-08 (PyTorch-level ideas, Metal kernels, CUDA simulator) | everything, including real CUDA, streams, Triton and Nsight tools |
+| Start with | `uv sync` → `uv run python lessons/01_async_execution.py` | open `notebooks/00_setup.ipynb` on a T4 runtime |
+
+### Mac / local setup
+
+Needs Python ≥ 3.10 (pinned to 3.12 in `.python-version`) and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync                       # creates .venv with torch, numba, pytest
-uv run pytest                 # verify kernels on whatever GPU you have
-uv run python lessons/01_async_execution.py
+uv sync                                        # creates .venv with torch, numba, ninja, pytest
+uv run pytest                                  # check the kernels on whatever GPU you have (Metal or CUDA)
+uv run python lessons/01_async_execution.py    # run lessons in order
+uv run python lessons/07_custom_kernels.py metal   # force a backend: cuda | metal
 ```
+
+### Colab setup (NVIDIA)
+
+1. Open a notebook from `notebooks/` in [Colab](https://colab.research.google.com) or in VS Code with the
+   **Google Colab** extension.
+2. Pick a GPU runtime: Colab `Runtime → Change runtime type → T4 GPU`; VS Code `Select Kernel → Colab → New server → GPU`.
+3. Run the **⚙️ Setup** cell at the top. It clones this repo (or `git pull`s if already there), installs it,
+   and loads the helpers. Every notebook has it, so you can open any lesson directly.
+4. Run `00_setup.ipynb` once: the first `pytest` compiles the `.cu` kernels with `nvcc` (3-6 min on Colab's 2 CPU cores,
+   then cached). Expect `32 passed`.
+
+With the VS Code extension, the notebook runs on Colab but VS Code's *terminal* is still your Mac, so run GPU
+scripts from notebook cells: `!python lessons/07_custom_kernels.py`.
 
 ## Learning path
 
-| # | Lesson | Big idea | Mac | NVIDIA |
-|---|--------|----------|:---:|:---:|
+| # | Topic | Big idea | Script (Mac) | Notebook (Colab) |
+|---|-------|----------|:---:|:---:|
 | 01 | `async_execution` | GPU ops are queued asynchronously; sync points; launch overhead | ✅ | ✅ |
 | 02 | `roofline` | Memory-bound vs compute-bound; GB/s and TFLOP/s | ✅ | ✅ |
 | 03 | `memory` | Strides/contiguity, caching allocator, host↔device copies, pinned memory | ✅ | ✅ |
 | 04 | `profiler` | `torch.profiler`, Perfetto traces | ✅ | ✅ |
 | 05 | `fusion_compile` | Kernel fusion with `torch.compile` | ✅ | ✅ |
-| 06 | `mixed_precision` | fp16/bf16/TF32, tensor cores, autocast | ✅ | ✅ |
-| 07 | `custom_kernels` | **Write kernels**: vector add, matmul (coalescing, tiling), reduction (atomics, shared mem, warp shuffles), fused softmax | ✅ Metal | ✅ CUDA |
-| 08 | `cuda_simulator` | Real CUDA programming model on the CPU via Numba; races, `syncthreads` | ✅ | ✅ |
+| 06 | `mixed_precision` | fp16/bf16/TF32, Tensor Cores, autocast | ✅ | ✅ |
+| 07 | `custom_kernels` | **Write kernels**: vector add, matmul (coalescing, tiling), reduction (atomics, shared mem, warp shuffles), fused softmax, transpose & bank conflicts | ✅ Metal | ✅ CUDA |
+| 08 | `cuda_simulator` | CUDA programming model in Python (Numba); races, `syncthreads`, atomics | ✅ | ✅ |
 | 09 | `streams_and_graphs` | CUDA streams (overlap), CUDA graphs | — | ✅ |
+| 09b | `synchronization` | Events, cross-stream waits, `non_blocking` races, multithreaded producer/consumer | — | ✅ |
 | 10 | `triton` | Block-level kernels in Python (what `torch.compile` generates) | — | ✅ |
+| 11 | `debugging_tools` | `compute-sanitizer`, Nsight Compute | — | ✅ |
 
-Each lesson ends with a **TRY THIS** section of exercises.
+**Scripts** print a demo and end with a **TRY THIS** list. **Notebooks** turn each lesson into a workbook:
+🤔 predict → ▶ run → 🛠 fill in the `TODO`s (auto-checked ✅/❌) → 💡 collapsed solutions → 🧪 playground.
+The CUDA C exercises compile in ~1 s with CuPy (installed automatically if missing).
+
+**Tip:** keep your exercise answers on a local branch (e.g. `git switch -c my-answers`) so `main` stays the blank
+practice version. Pull in new lessons with `git fetch && git merge origin/main`.
 
 ## Layout
 
 ```
-cudalab/
-  utils.py            device selection + correct GPU benchmarking (CUDA events / sync)
-  kernels/*.cu        CUDA C++ kernels  (JIT-compiled by cudalab/ext.py via nvcc)
-  metal_kernels/*.metal  the same kernels in Metal (compiled by cudalab/metal.py)
-  kernels_api.py      get_kernels() -> same Python API on either backend
-lessons/              run in order
-tests/                correctness vs PyTorch, on every available backend
+cudalab/                     the Python package
+  utils.py                   device selection + correct GPU benchmarking (CUDA events / sync)
+  kernels/*.cu               CUDA C++ kernels, JIT-compiled with nvcc by ext.py
+  metal_kernels/*.metal      the same kernels in Metal, compiled by metal.py
+  kernels_api.py             get_kernels(): one Python API for either backend
+  workbook.py                helpers for the notebooks (compile_kernel via CuPy, check, gbps, ...)
+lessons/                     runnable lesson scripts, 01-10
+notebooks/                   guided Colab workbooks: 00_setup, 01-11 (+ 09b)
+tests/                       correctness vs PyTorch on every available backend
+scripts/
+  make_colab_notebook.py     generates notebooks/ (never overwrites notebooks you've edited; --force to)
+  strip_notebook_outputs.py  git filter: notebook outputs never get committed
+```
+
+**Notebook outputs are never committed.** `.gitattributes` runs `scripts/strip_notebook_outputs.py` on the way
+into git; your local copy keeps its outputs. After a fresh clone, enable the filter once:
+
+```bash
+git config filter.stripoutputs.clean "python3 scripts/strip_notebook_outputs.py"
+git config filter.stripoutputs.smudge cat
 ```
 
 ## Is the abstraction the same on Mac vs NVIDIA?
@@ -72,40 +116,12 @@ tests/                correctness vs PyTorch, on every available backend
 So: learn the **model** (indexing, coalescing, shared-memory tiling, reductions, fusion,
 roofline) on your Mac. Move to an NVIDIA GPU for **CUDA-specific tuning and tools**.
 
-## Running on an NVIDIA GPU
+## Other NVIDIA options
 
-**Easiest: the lesson notebooks in `notebooks/`.** Open them in Colab (browser) or in VS Code with the
-Google Colab extension, on a T4 GPU:
-
-- `00_setup.ipynb`: check the GPU, get the project, compile and test the CUDA kernels. Run first.
-- `01_…` to `11_…`: one guided workbook per lesson. 🤔 predict → ▶ run → 🛠 fill in `TODO`s (auto-checked ✅/❌)
-  → 💡 collapsed solutions → 🧪 playground. Lesson 07 has you write CUDA C kernels (ReLU, fusion, transpose with
-  shared memory and bank conflicts, matmul tiling, warp-shuffle reductions), compiled in ~1 s with CuPy.
-
-`09b_synchronization.ipynb` is step-by-step practice for events, streams, `non_blocking` races and multithreaded
-producers/consumers, built so every missing sync shows a ❌ every time.
-
-Each notebook has its own setup cell, so you can open any of them directly.
-Regenerate them after editing `scripts/make_colab_notebook.py`.
-
-Notebook **outputs are never committed**: a git filter (`.gitattributes` + `scripts/strip_notebook_outputs.py`)
-strips them on the way into git, and your local copy keeps them. After a fresh clone, enable it once:
-```bash
-git config filter.stripoutputs.clean "python3 scripts/strip_notebook_outputs.py"
-git config filter.stripoutputs.smudge cat
-```
-
-Any Linux box with an NVIDIA GPU works. Cheapest ways to get one:
-
-- **Google Colab** (free T4): Runtime → Change runtime type → GPU, then
-  ```bash
-  !git clone <your-repo-url> cudalab && cd cudalab && pip install -e . pytest
-  !cd cudalab && python lessons/07_custom_kernels.py
-  ```
-- **Lambda / RunPod / Vast.ai / Modal**: rent a GPU by the hour, then `uv sync` and you're set.
-
-The `.cu` files compile with `nvcc` the first time you use them (needs the CUDA toolkit,
-which those images already have). Set `VERBOSE=1` to see the compile command.
+Any Linux machine with an NVIDIA GPU works: **Lambda, RunPod, Vast.ai, Modal** rent GPUs by the hour
+(~$0.20-0.50 for a T4/A10-class card). Clone the repo, `uv sync`, `uv run pytest`, and use VS Code's
+**Remote-SSH** extension for a full editor + terminal on the GPU machine. The `.cu` files compile with `nvcc`
+the first time they're used (set `VERBOSE=1` to see the command).
 
 ### NVIDIA profiling tools
 
@@ -119,6 +135,8 @@ ncu --set full -k regex:matmul_tiled -c 1 -o traces/tiled python lessons/07_cust
 # Catch out-of-bounds accesses and races
 compute-sanitizer python lessons/07_custom_kernels.py
 ```
+
+Cloud notebooks (Colab) often block GPU performance counters, so `ncu` may not work there. Rented machines usually allow it.
 
 ## Videos to watch alongside the lessons
 
