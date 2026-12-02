@@ -134,6 +134,8 @@ def _has_local_edits(path) -> bool:
     """True if the notebook exists and differs from the committed version (your answers, outputs)."""
     if not path.exists():
         return False
+    if any(c.get("outputs") for c in json.loads(path.read_text()).get("cells", [])):
+        return True     # has run outputs (git ignores them via the strip filter, but they're yours)
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch", str(path)], cwd=ROOT, capture_output=True).returncode == 0
     if not tracked:
         return True     # untracked existing file: treat as yours

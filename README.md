@@ -88,6 +88,13 @@ producers/consumers, built so every missing sync shows a ❌ every time.
 Each notebook has its own setup cell, so you can open any of them directly.
 Regenerate them after editing `scripts/make_colab_notebook.py`.
 
+Notebook **outputs are never committed**: a git filter (`.gitattributes` + `scripts/strip_notebook_outputs.py`)
+strips them on the way into git, and your local copy keeps them. After a fresh clone, enable it once:
+```bash
+git config filter.stripoutputs.clean "python3 scripts/strip_notebook_outputs.py"
+git config filter.stripoutputs.smudge cat
+```
+
 Any Linux box with an NVIDIA GPU works. Cheapest ways to get one:
 
 - **Google Colab** (free T4): Runtime → Change runtime type → GPU, then
