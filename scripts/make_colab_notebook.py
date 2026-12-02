@@ -1,15 +1,20 @@
 """Build the lesson notebooks in notebooks/: 00_setup + one guided workbook per lesson.
 
 Re-run after changing this script:   uv run python scripts/make_colab_notebook.py
+Notebooks you have edited locally are skipped (pass --force to overwrite them).
 """
 import json
 import pathlib
+import subprocess
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "notebooks"
 cells: list = []
 current: str | None = None
 written: list = []
+skipped: list = []
+FORCE = "--force" in sys.argv   # overwrite notebooks even if you edited them
 
 
 def md(s):
@@ -84,6 +89,9 @@ PLAY = {
     "09_streams_and_graphs": ["Run two independent matmuls on two streams. Do they overlap? Check with the profiler.",
                               "Capture your Exercise 9.1 model manually with `torch.cuda.graph` and replay it.",
                               "What happens if you change the input *shape* after graph capture?"],
+    "09b_synchronization": ["Remove `busy()` from Step 3. Does the race still happen? Run it 20 times and count.",
+                            "Double buffering: two pinned buffers; fill one on the CPU while the other is being copied.",
+                            "Stream priorities: `torch.cuda.Stream(priority=-1)`. Does high-priority work finish before queued busy work?"],
     "10_triton": ["Add `@triton.autotune` over BLOCK sizes 256 / 512 / 1024 / 2048 to Exercise 10.1.",
                   "Write a Triton row-sum kernel (one program per row) and compare with your CUDA 7.5.",
                   "Port the fused LayerNorm idea from lesson 04 to Triton."],
@@ -115,8 +123,21 @@ def save():
     for i, c in enumerate(cells):
         c["id"] = f"cell-{i:03d}"
     path = OUT / f"{current}.ipynb"
+    if _has_local_edits(path) and not FORCE:
+        skipped.append(path.name)       # never clobber the user's answers / outputs
+        return
     path.write_text(json.dumps(nb, indent=1, ensure_ascii=False))
     written.append(path.name)
+
+
+def _has_local_edits(path) -> bool:
+    """True if the notebook exists and differs from the committed version (your answers, outputs)."""
+    if not path.exists():
+        return False
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", str(path)], cwd=ROOT, capture_output=True).returncode == 0
+    if not tracked:
+        return True     # untracked existing file: treat as yours
+    return subprocess.run(["git", "diff", "--quiet", "HEAD", "--", str(path)], cwd=ROOT).returncode != 0
 
 
 def start(name):
@@ -780,6 +801,325 @@ if fast is not None:
 ''')
 solution('fast = torch.compile(model, mode="reduce-overhead")',
          "20 layers × ~2 kernels = ~40 launches of tiny work: almost all overhead. Graphs make it one launch.")
+md("""
+**➡️ Next:** `09b_synchronization.ipynb`: step-by-step practice with events, streams, `non_blocking` races and
+multithreaded producers/consumers.
+""")
+
+# =============================================================================
+start("09b_synchronization")
+md("""
+# Lesson 09b: Synchronization practice (events, streams, threads)
+
+**🎯 Goal:** get comfortable with *who waits for whom*. Seven small steps, each building on the last.
+This is the advanced part of GPU programming. Take it slowly, and feel free to come back to it after lesson 10.
+
+**The 3 rules you'll practise:**
+1. GPU work is **queued**: the CPU moves on before the GPU finishes.
+2. An **event** is a bookmark placed in a stream's queue; the GPU marks it complete when it gets there.
+3. Two layers of sync: **GPU layer** (CUDA events/streams: "is the data computed?") and
+   **CPU layer** (Python `threading`: "has the other thread done its part yet?").
+
+Every exercise is built so the bug shows up **every time**: we queue long GPU work first (`busy()`),
+so a missing sync always gives a ❌.
+""")
+md("### Helpers for this notebook")
+code('''
+import queue, threading, time
+
+A = torch.randn(4096, 4096, device=dev)
+torch.cuda.synchronize()
+
+def busy(n=10):
+    """Queue n big matmuls on the CURRENT stream (~15-20 ms each on a T4). Keeps the GPU busy."""
+    for _ in range(n):
+        torch.mm(A, A)
+
+def ok(cond, good="✅ correct", bad="❌ not yet"):
+    print(good if cond else bad)
+    return cond
+
+t0 = time.perf_counter(); busy(10); torch.cuda.synchronize()
+print(f"busy(10) takes ~{(time.perf_counter() - t0) * 1e3:.0f} ms of GPU time")
+''')
+
+# ---- 1
+md("""
+---
+## Step 1: An event is a bookmark the GPU reaches *later*
+
+**🤔 Predict:** right after `e.record()`, is `e.query()` True or False? And after `e.synchronize()`?
+
+- `e.record()` places a bookmark at the end of the current stream's queue (it doesn't mark it done!)
+- `e.query()` asks "has the GPU reached it?" and never waits
+- `e.synchronize()` makes the CPU wait until the GPU reaches it
+""")
+code('''
+e = torch.cuda.Event()
+busy(10)                     # ~150 ms of work queued; the CPU continues immediately
+# TODO 1: record e on the current stream (after the busy work)
+reached_now = e.query()
+# TODO 2: make the CPU wait until the GPU reaches e
+reached_later = e.query()
+
+print(f"right after record: {reached_now}   after synchronize: {reached_later}")
+ok(reached_now is False and reached_later is True,
+   bad="❌ expected False then True. (Note: an event that was never recorded reports True!)")
+''')
+solution('''
+e.record()
+reached_now = e.query()      # False: GPU is still doing the matmuls
+e.synchronize()
+reached_later = e.query()    # True
+''', "If you skip `e.record()`, `query()` says **True** immediately: an unrecorded event counts as complete. "
+     "Remember this one; it comes back in Step 7.")
+
+# ---- 2
+md("""
+---
+## Step 2: An event marks a **stream**, not an operation
+
+The busy work runs on a side stream `s1`, but the event is recorded on the wrong stream.
+
+**🤔 Predict:** what does `e.query()` say right after recording? Is it telling the truth about `s1`'s work?
+""")
+code('''
+s1 = torch.cuda.Stream()
+e = torch.cuda.Event()
+torch.cuda.synchronize()
+
+with torch.cuda.stream(s1):
+    busy(10)                 # ~150 ms of work on s1
+e.record()                   # TODO: BUG - this bookmarks the DEFAULT stream (idle!). Bookmark s1 instead.
+
+reached = e.query()
+print(f"right after record: e.query() = {reached}")
+ok(reached is False, good="✅ correct: the event now waits for s1's work",
+   bad="❌ the event says 'done' although s1 is still busy: it's on the wrong stream")
+torch.cuda.synchronize()
+''')
+solution('''
+e.record(s1)                 # or: call e.record() INSIDE the `with torch.cuda.stream(s1):` block
+''', "`record()` with no argument uses the thread's *current* stream. Outside the `with` block that's the default "
+     "stream, which has nothing queued, so the bookmark is reached instantly.")
+
+# ---- 3
+md("""
+---
+## Step 3: The `non_blocking` race (CPU overwrites the source too early)
+
+`src.to(dev, non_blocking=True)` only *queues* the copy. Here the copy waits in line behind `busy()`,
+so when the CPU overwrites `src`, the GPU hasn't read it yet.
+
+**🤔 Predict:** `src` was all zeros when we "copied" it. What will `y.mean()` be?
+""")
+code('''
+src = torch.zeros(4 * 2**20).pin_memory()     # 16 MB of zeros, pinned (needed for a truly async copy)
+torch.cuda.synchronize()
+
+busy(10)                                      # the copy below waits behind this work
+y = src.to(dev, non_blocking=True)            # returns immediately; the copy hasn't happened yet
+# TODO: make sure the copy has finished before the CPU writes to src.
+#       Use an event (record it right after the copy, then wait on it).
+src.fill_(1.0)                                # CPU overwrites the source
+
+torch.cuda.synchronize()
+print(f"y.mean() = {y.mean().item()}   (should be 0.0: we copied zeros)")
+ok(y.mean().item() == 0.0, bad="❌ the GPU copied the NEW values: the CPU wrote to src before the copy ran")
+''')
+solution('''
+y = src.to(dev, non_blocking=True)
+copy_done = torch.cuda.Event()
+copy_done.record()            # bookmark right after the copy, same (current) stream
+copy_done.synchronize()       # CPU waits for the copy only
+src.fill_(1.0)                # safe now
+''', "In real code you'd do useful CPU work between `record()` and `synchronize()`, which is the whole point of `non_blocking`. "
+     "`torch.cuda.synchronize()` would also work, but it waits for *all* GPU work.")
+
+# ---- 4
+md("""
+---
+## Step 4: Cross-stream dependency, a GPU-side wait
+
+A producer stream `s1` computes `y` (slowly). The default stream then sums it. Streams don't wait for each other
+automatically. Make the default stream wait for `y_ready` **without blocking the CPU**.
+
+**🤔 Predict:** without a wait, what does `y.sum()` return: `n`, `0`, or something in between?
+""")
+code('''
+n = 1 << 20
+s1 = torch.cuda.Stream()
+y = torch.zeros(n, device=dev)
+torch.cuda.synchronize()
+
+with torch.cuda.stream(s1):
+    busy(10)
+    y.fill_(1.0)                              # y becomes all ones, but only after the busy work
+    y_ready = torch.cuda.Event()
+    y_ready.record(s1)
+
+t0 = time.perf_counter()
+# TODO: make the DEFAULT stream wait for y_ready (GPU-side, the CPU must not block)
+total = y.sum()                               # queued on the default stream
+cpu_ms = (time.perf_counter() - t0) * 1e3
+
+print(f"sum = {total.item():,.0f} (expected {n:,})   CPU was blocked for {cpu_ms:.1f} ms")
+ok(total.item() == n, bad="❌ the sum ran before s1 finished filling y")
+ok(cpu_ms < 20, good="✅ CPU didn't block", bad="❌ the CPU waited: use a GPU-side wait, not synchronize()")
+''')
+solution('''
+torch.cuda.current_stream().wait_event(y_ready)   # or: torch.cuda.current_stream().wait_stream(s1)
+''', "`wait_event` puts a 'wait here' instruction into the default stream's queue. The CPU continues immediately; the GPU "
+     "holds back the sum until `s1` reaches `y_ready`. `.item()` at the end is where the CPU finally waits.")
+
+# ---- 5
+md("""
+---
+## Step 5: Quiz, the memory-allocator trap (`record_stream`)
+
+No code, just think it through:
+
+```python
+with torch.cuda.stream(s1):
+    y = torch.randn(n, device=dev)      # y's memory is allocated "on s1"
+s2.wait_stream(s1)
+with torch.cuda.stream(s2):
+    z = long_kernel(y)                  # s2 reads y for a long time...
+del y                                   # ...but we drop our reference right away
+with torch.cuda.stream(s1):
+    w = torch.empty(n, device=dev)      # ??? 
+    w.fill_(0)
+```
+
+**🤔 Question:** PyTorch's caching allocator tracks memory per stream. After `del y`, it thinks y's memory is free
+*for s1*. What can happen to `w`, and how does `y.record_stream(s2)` (called before `del y`) fix it?
+""")
+md("""
+<details><summary>💡 <b>Answer</b></summary>
+
+`w` may get **the same memory** `y` had, because the allocator only waits for *s1's* work before reusing it.
+Then `w.fill_(0)` on s1 overwrites the data while s2's `long_kernel` is still reading it, giving silently wrong `z`.
+
+`y.record_stream(s2)` tells the allocator: "this memory is also used on s2; don't hand it out again until s2's
+queued work (at the time of freeing) is done". You need it whenever a tensor allocated on one stream is used on another.
+</details>
+""")
+
+# ---- 6
+md("""
+---
+## Step 6: Two threads, a producer and a consumer (both layers together)
+
+- **CPU layer:** a `queue.Queue` hands `(i, y, ready_event)` from the producer thread to the consumer thread.
+- **GPU layer:** the consumer's stream waits on `ready_event` before reading `y`.
+
+Fill in the 3 TODOs. The producer is slowed down by `busy()`, so missing a wait gives wrong sums.
+""")
+code('''
+N_ITEMS, n = 4, 1 << 20
+q = queue.Queue()
+results = {}
+
+def producer():
+    s = torch.cuda.Stream()
+    for i in range(N_ITEMS):
+        with torch.cuda.stream(s):
+            y = torch.zeros(n, device=dev)
+            busy(3)                           # slow producer
+            y.fill_(i + 1.0)                  # item i should sum to (i+1) * n
+            ready = None                      # TODO 1: create an event and record it on s
+        q.put((i, y, ready))                  # CPU layer: hand over tensor + bookmark
+    q.put(None)                               # "no more items"
+
+def consumer():
+    s = torch.cuda.Stream()
+    while (item := q.get()) is not None:      # CPU layer: wait for the next item
+        i, y, ready = item
+        with torch.cuda.stream(s):
+            # TODO 2: make stream s wait for `ready` (GPU layer)
+            # TODO 3: tell the allocator that y is also used on stream s
+            results[i] = y.sum()
+        s.synchronize()
+
+tp, tc = threading.Thread(target=producer), threading.Thread(target=consumer)
+tp.start(); tc.start(); tp.join(); tc.join()
+
+got = {i: results[i].item() for i in sorted(results)}
+print("sums:", got)
+ok(all(got.get(i) == (i + 1) * n for i in range(N_ITEMS)), bad="❌ some sums were computed before y was ready")
+''')
+solution('''
+# TODO 1 (producer):
+            ready = torch.cuda.Event()
+            ready.record(s)
+# TODO 2 + 3 (consumer):
+            s.wait_event(ready)
+            y.record_stream(s)
+''', "The queue guarantees the consumer only sees `ready` **after** it was recorded (CPU layer). "
+     "`wait_event` guarantees the sum runs after the fill finished (GPU layer). `record_stream` keeps the allocator "
+     "from reusing `y`'s memory while the consumer still reads it (Step 5).")
+
+# ---- 7
+md("""
+---
+## Step 7: Bug hunt, waiting on an event nobody has recorded yet
+
+The consumer waits on a shared event, but the producer starts late. Remember Step 1: an **unrecorded** event
+counts as complete, so `synchronize()` returns immediately.
+
+Fix it with a **CPU-side** signal (`threading.Event`): the producer sets it after recording, and the consumer waits for it first.
+""")
+code('''
+n = 1 << 20
+shared = {"event": torch.cuda.Event(), "y": None}
+recorded = threading.Event()                  # CPU-layer signal (a Python threading.Event, not a CUDA event!)
+out = {}
+
+def producer():
+    time.sleep(0.2)                           # slow to start (loading data, etc.)
+    s = torch.cuda.Stream()
+    with torch.cuda.stream(s):
+        y = torch.zeros(n, device=dev)
+        busy(5)
+        y.fill_(7.0)
+        shared["y"] = y
+        shared["event"].record(s)
+    # TODO 2: tell the consumer the CUDA event is now recorded
+
+def consumer():
+    # TODO 1: wait (CPU-side) until the producer has recorded the CUDA event
+    shared["event"].synchronize()             # GPU layer: wait for the fill to finish
+    y = shared["y"]
+    out["value"] = None if y is None else y.sum().item()
+
+tp, tc = threading.Thread(target=producer), threading.Thread(target=consumer)
+tc.start(); tp.start(); tp.join(); tc.join()
+
+print("consumer saw:", out["value"], f"(expected {7 * n:,})")
+ok(out["value"] == 7 * n, bad="❌ the consumer didn't wait: the event wasn't recorded yet, so synchronize() returned at once")
+''')
+solution('''
+# TODO 2 (producer, after record):
+    recorded.set()
+# TODO 1 (consumer, first line):
+    recorded.wait()
+''', "Order is always: **CPU handoff first** (`recorded.wait()`: 'the bookmark exists'), **then the GPU wait** "
+     "(`event.synchronize()`: 'the GPU reached it'). In Step 6 the `Queue` played the role of `recorded`.")
+
+md("""
+---
+## Cheat sheet
+
+| I want… | Use |
+|---|---|
+| CPU waits for *everything* on the GPU | `torch.cuda.synchronize()` (simple, but blunt) |
+| CPU waits for one point in one stream | `e = torch.cuda.Event(); e.record(s); … e.synchronize()` |
+| Check without waiting | `e.query()` |
+| Stream B waits for stream A (CPU keeps going) | `B.wait_event(e)` or `B.wait_stream(A)` |
+| A tensor from stream A is used on stream B | the above **plus** `t.record_stream(B)` |
+| Thread B knows thread A has *recorded* the event | `queue.Queue` / `threading.Event` |
+| Reuse a pinned CPU buffer after `non_blocking` copy | wait on an event recorded after the copy |
+""")
 
 # =============================================================================
 start("10_triton")
@@ -875,3 +1215,5 @@ old = OUT / "colab_cuda.ipynb"
 if old.exists():
     old.unlink()
 print("wrote", len(written), "notebooks:", ", ".join(written))
+if skipped:
+    print("SKIPPED (you have local edits; use --force to overwrite):", ", ".join(skipped))

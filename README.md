@@ -82,6 +82,9 @@ Google Colab extension, on a T4 GPU:
   → 💡 collapsed solutions → 🧪 playground. Lesson 07 has you write CUDA C kernels (ReLU, fusion, transpose with
   shared memory and bank conflicts, matmul tiling, warp-shuffle reductions), compiled in ~1 s with CuPy.
 
+`09b_synchronization.ipynb` is step-by-step practice for events, streams, `non_blocking` races and multithreaded
+producers/consumers, built so every missing sync shows a ❌ every time.
+
 Each notebook has its own setup cell, so you can open any of them directly.
 Regenerate them after editing `scripts/make_colab_notebook.py`.
 
