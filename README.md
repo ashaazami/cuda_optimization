@@ -120,6 +120,40 @@ ncu --set full -k regex:matmul_tiled -c 1 -o traces/tiled python lessons/07_cust
 compute-sanitizer python lessons/07_custom_kernels.py
 ```
 
+## Videos to watch alongside the lessons
+
+Main source: the **GPU MODE** YouTube channel, run by PyTorch core developers:
+[youtube.com/@GPUMODE](https://www.youtube.com/@GPUMODE), with slides and code at
+[github.com/gpu-mode/lectures](https://github.com/gpu-mode/lectures). Watch in this order:
+
+**1. The mental model**
+- **Stanford CS149 (2023), Lecture 7: GPU architecture and CUDA programming**:
+  [youtube.com/watch?v=qQTDF0CBoxE](https://www.youtube.com/watch?v=qQTDF0CBoxE). Threads, warps, blocks, memory. *(lessons 01, 07)*
+- **GPU MODE Lecture 1: Profiling and integrating CUDA kernels in PyTorch**. How PyTorch ops become kernels. *(lessons 04, 07)*
+
+**2. How GPUs compute and use memory**
+- **GPU MODE Lecture 3: Getting started with CUDA** *(lesson 07)*
+- **GPU MODE Lecture 4: Intro to compute and memory architecture** *(lessons 02, 03)*
+- **GPU MODE Lecture 5: Going further with CUDA for Python programmers** *(lessons 07, 08)*
+
+**3. Making it fast**
+- **GPU MODE Lecture 8: CUDA performance checklist**:
+  [youtube.com/watch?v=SGhfUhlowB4](https://www.youtube.com/watch?v=SGhfUhlowB4) *(lessons 02, 07)*
+- **GPU MODE Lecture 18: Fused kernels**. Why fewer, fused kernels win. *(lesson 05, exercise 7.2)*
+- **GPU MODE Lecture 12: Flash Attention**. Attention without building the full T×T matrix. *(online-softmax challenge, lesson 07)*
+- **Stanford LLM course: GPU kernels & Triton lecture**. A hand-written GELU vs PyTorch's fused kernel. *(lesson 05)*
+
+**4. Triton and torch.compile**
+- **GPU MODE Lecture 14: Practitioner's guide to Triton** *(lesson 10)*
+- **GPU MODE Lecture 29: Triton internals**. What torch.compile / Inductor generates and how it lowers to PTX. *(lessons 05, 10)*
+
+**5. Deeper: instruction sets and multi-GPU**
+- **GPU MODE Lecture 37: Introduction to SASS & GPU microarchitecture**. PTX vs SASS.
+- **GPU MODE Lecture 17: GPU collective communication (NCCL)**. Multi-GPU training.
+- **GPU MODE Lecture 39: TorchTitan**. Large-scale PyTorch training.
+
+Lectures without a direct link are on the GPU MODE channel (search by lecture number) and in the lectures repo.
+
 ## Where to go next
 
 1. Close the matmul gap: register tiling → vectorized `float4` loads → double buffering →
