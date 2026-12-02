@@ -74,10 +74,16 @@ roofline) on your Mac. Move to an NVIDIA GPU for **CUDA-specific tuning and tool
 
 ## Running on an NVIDIA GPU
 
-**Easiest: `notebooks/colab_cuda.ipynb`.** Open it in Colab (browser) or in VS Code with the
-Google Colab extension, select a T4 GPU, and run top to bottom. It fetches the project (GitHub
-or zip upload), compiles and tests the CUDA kernels, runs every lesson, and includes a raw-CUDA
-playground plus compute-sanitizer and Nsight Compute cells.
+**Easiest: the lesson notebooks in `notebooks/`.** Open them in Colab (browser) or in VS Code with the
+Google Colab extension, on a T4 GPU:
+
+- `00_setup.ipynb`: check the GPU, get the project, compile and test the CUDA kernels. Run first.
+- `01_…` to `11_…`: one guided workbook per lesson. 🤔 predict → ▶ run → 🛠 fill in `TODO`s (auto-checked ✅/❌)
+  → 💡 collapsed solutions → 🧪 playground. Lesson 07 has you write CUDA C kernels (ReLU, fusion, transpose with
+  shared memory and bank conflicts, matmul tiling, warp-shuffle reductions), compiled in ~1 s with CuPy.
+
+Each notebook has its own setup cell, so you can open any of them directly.
+Regenerate them after editing `scripts/make_colab_notebook.py`.
 
 Any Linux box with an NVIDIA GPU works. Cheapest ways to get one:
 
