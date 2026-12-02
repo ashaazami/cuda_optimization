@@ -1,0 +1,25 @@
+[project]
+name = "cudalab"
+version = "0.1.0"
+description = "Hands-on playground for learning CUDA through PyTorch"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "numpy",
+    "ninja",        # needed to JIT-compile the custom CUDA kernels
+    "numba",        # CUDA simulator: learn the CUDA programming model on any machine
+]
+
+[dependency-groups]
+dev = ["pytest", "ipykernel"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["cudalab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

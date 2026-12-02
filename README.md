@@ -1,0 +1,114 @@
+# cudalab: learn GPU programming & CUDA through PyTorch
+
+A hands-on playground: runnable lessons, hand-written kernels (naive → optimized),
+and correctness tests. Works on **NVIDIA (CUDA)** and on **Apple Silicon (Metal)**:
+every custom kernel exists in both languages so you can compare them side by side.
+
+## Setup
+
+```bash
+uv sync                       # creates .venv with torch, numba, pytest
+uv run pytest                 # verify kernels on whatever GPU you have
+uv run python lessons/01_async_execution.py
+```
+
+## Learning path
+
+| # | Lesson | Big idea | Mac | NVIDIA |
+|---|--------|----------|:---:|:---:|
+| 01 | `async_execution` | GPU ops are queued asynchronously; sync points; launch overhead | ✅ | ✅ |
+| 02 | `roofline` | Memory-bound vs compute-bound; GB/s and TFLOP/s | ✅ | ✅ |
+| 03 | `memory` | Strides/contiguity, caching allocator, host↔device copies, pinned memory | ✅ | ✅ |
+| 04 | `profiler` | `torch.profiler`, Perfetto traces | ✅ | ✅ |
+| 05 | `fusion_compile` | Kernel fusion with `torch.compile` | ✅ | ✅ |
+| 06 | `mixed_precision` | fp16/bf16/TF32, tensor cores, autocast | ✅ | ✅ |
+| 07 | `custom_kernels` | **Write kernels**: vector add, matmul (coalescing, tiling), reduction (atomics, shared mem, warp shuffles), fused softmax | ✅ Metal | ✅ CUDA |
+| 08 | `cuda_simulator` | Real CUDA programming model on the CPU via Numba; races, `syncthreads` | ✅ | ✅ |
+| 09 | `streams_and_graphs` | CUDA streams (overlap), CUDA graphs | — | ✅ |
+| 10 | `triton` | Block-level kernels in Python (what `torch.compile` generates) | — | ✅ |
+
+Each lesson ends with a **TRY THIS** section of exercises.
+
+## Layout
+
+```
+cudalab/
+  utils.py            device selection + correct GPU benchmarking (CUDA events / sync)
+  kernels/*.cu        CUDA C++ kernels  (JIT-compiled by cudalab/ext.py via nvcc)
+  metal_kernels/*.metal  the same kernels in Metal (compiled by cudalab/metal.py)
+  kernels_api.py      get_kernels() -> same Python API on either backend
+lessons/              run in order
+tests/                correctness vs PyTorch, on every available backend
+```
+
+## Is the abstraction the same on Mac vs NVIDIA?
+
+**Mostly yes.** Both are SIMT GPUs, and the programming model maps almost 1:1:
+
+| Concept | CUDA (NVIDIA) | Metal (Apple) |
+|---|---|---|
+| Kernel | `__global__ void f(...)` | `kernel void f(...)` |
+| Thread group | block (`blockDim`) | threadgroup (`threads_per_threadgroup`) |
+| Global thread id | `blockIdx.x*blockDim.x+threadIdx.x` | `[[thread_position_in_grid]]` |
+| Local thread id | `threadIdx` | `[[thread_position_in_threadgroup]]` |
+| Group id | `blockIdx` | `[[threadgroup_position_in_grid]]` |
+| Lockstep unit | warp (32) | SIMD-group (32 on Apple GPUs) |
+| On-chip scratchpad | `__shared__` | `threadgroup` |
+| Barrier | `__syncthreads()` | `threadgroup_barrier(mem_flags::mem_threadgroup)` |
+| Warp shuffle | `__shfl_down_sync` | `simd_shuffle_down` |
+| Warp reduce | manual (or CUB) | built-in `simd_sum`, `simd_max` |
+| Atomics | `atomicAdd` | `atomic_fetch_add_explicit` |
+| Matrix units | Tensor Cores (`wmma`/`mma`) | `simdgroup_matrix` |
+| Profiler | Nsight Systems / Nsight Compute | Xcode Instruments (Metal System Trace) |
+
+**What's different (and what only NVIDIA can teach you):**
+- **Memory**: NVIDIA GPUs have their own HBM/GDDR behind PCIe, so host↔device copies,
+  pinned memory and copy/compute overlap matter a lot. Apple uses *unified memory* (no copies).
+- **Hardware specifics**: SM count, occupancy, register-file limits, L2 behavior, Tensor Core
+  instructions (`mma.sync`, `wgmma`), TMA, and async copies (`cp.async`) are NVIDIA-specific.
+  These are the details of serious CUDA tuning.
+- **Ecosystem**: Triton, CUTLASS, cuBLAS, NCCL, Nsight, CUDA graphs, and streams exist only on NVIDIA.
+
+So: learn the **model** (indexing, coalescing, shared-memory tiling, reductions, fusion,
+roofline) on your Mac. Move to an NVIDIA GPU for **CUDA-specific tuning and tools**.
+
+## Running on an NVIDIA GPU
+
+**Easiest: `notebooks/colab_cuda.ipynb`.** Open it in Colab (browser) or in VS Code with the
+Google Colab extension, select a T4 GPU, and run top to bottom. It fetches the project (GitHub
+or zip upload), compiles and tests the CUDA kernels, runs every lesson, and includes a raw-CUDA
+playground plus compute-sanitizer and Nsight Compute cells.
+
+Any Linux box with an NVIDIA GPU works. Cheapest ways to get one:
+
+- **Google Colab** (free T4): Runtime → Change runtime type → GPU, then
+  ```bash
+  !git clone <your-repo-url> cudalab && cd cudalab && pip install -e . pytest
+  !cd cudalab && python lessons/07_custom_kernels.py
+  ```
+- **Lambda / RunPod / Vast.ai / Modal**: rent a GPU by the hour, then `uv sync` and you're set.
+
+The `.cu` files compile with `nvcc` the first time you use them (needs the CUDA toolkit,
+which those images already have). Set `VERBOSE=1` to see the compile command.
+
+### NVIDIA profiling tools
+
+```bash
+# Timeline: kernels, copies, streams, CPU gaps
+nsys profile -o traces/l07 python lessons/07_custom_kernels.py
+
+# Per-kernel deep dive: memory throughput, occupancy, stalls, per-source-line hot spots
+ncu --set full -k regex:matmul_tiled -c 1 -o traces/tiled python lessons/07_custom_kernels.py
+
+# Catch out-of-bounds accesses and races
+compute-sanitizer python lessons/07_custom_kernels.py
+```
+
+## Where to go next
+
+1. Close the matmul gap: register tiling → vectorized `float4` loads → double buffering →
+   Tensor Cores. (Good reference: Simon Boehm, *How to Optimize a CUDA Matmul Kernel*.)
+2. Implement FlashAttention (online softmax plus tiling) in Triton.
+3. Read the Triton kernels that `TORCH_LOGS=output_code` prints for your own models.
+4. Books: *Programming Massively Parallel Processors* (Hwu, Kirk, El Hajj); NVIDIA's CUDA C++
+   Programming Guide.
